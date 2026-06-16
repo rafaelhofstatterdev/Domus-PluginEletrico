@@ -2,42 +2,93 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="DmEletrico — Construir Conduítes"
-        Width="420" SizeToContent="Height"
+        Width="460" Height="680" MinWidth="420" MinHeight="520"
         WindowStartupLocation="CenterScreen"
-        ResizeMode="NoResize">
+        Background="{DynamicResource DmBg}">
     <Window.Resources>
-        <Style TargetType="TextBlock">
-            <Setter Property="Margin" Value="0,8,0,2" />
-            <Setter Property="FontWeight" Value="SemiBold" />
-        </Style>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary Source="pack://application:,,,/DmEletrico;component/UI/Themes/DmTheme.xaml" />
+            </ResourceDictionary.MergedDictionaries>
+            <BooleanToVisibilityConverter x:Key="BoolVis" />
+        </ResourceDictionary>
     </Window.Resources>
-    <StackPanel Margin="16">
 
-        <GroupBox Header="Modo de seleção" Padding="6">
+    <Grid Margin="18">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <TextBlock Grid.Row="0" Style="{StaticResource DmHeading}" Text="Construir Conduítes" />
+
+        <GroupBox Grid.Row="1" Header="Modo de seleção">
             <ComboBox ItemsSource="{Binding Modos}" SelectedItem="{Binding Modo}" />
         </GroupBox>
 
-        <GroupBox Header="Configurações dos conduítes" Padding="6" Margin="0,10,0,0">
+        <GroupBox Grid.Row="2" Header="Configurações dos conduítes">
             <StackPanel>
-                <TextBlock Text="Tipo de Conduíte de Teto/Piso" />
+                <TextBlock Style="{StaticResource DmLabel}" Text="Tipo de conduíte (teto/piso)" />
                 <ComboBox ItemsSource="{Binding TiposConduite}" SelectedItem="{Binding TipoTetoPiso}" />
 
-                <TextBlock Text="Tipo de Conduíte de Parede" />
+                <TextBlock Style="{StaticResource DmLabel}" Text="Tipo de conduíte (parede)" />
                 <ComboBox ItemsSource="{Binding TiposConduite}" SelectedItem="{Binding TipoParede}" />
 
-                <TextBlock Text="Diâmetro do Conduíte" />
+                <TextBlock Style="{StaticResource DmLabel}" Text="Diâmetro do conduíte" />
                 <ComboBox ItemsSource="{Binding Diametros}" SelectedItem="{Binding Diametro}" />
 
-                <TextBlock Text="Caminho do conduíte" />
+                <TextBlock Style="{StaticResource DmLabel}" Text="Caminho do conduíte" />
                 <ComboBox ItemsSource="{Binding Caminhos}" SelectedItem="{Binding Caminho}" />
-                <TextBlock Text="O roteamento é sempre ortogonal e pelo menor percurso."
-                           FontWeight="Normal" Foreground="#777" Margin="0,2,0,0" />
+                <TextBlock Style="{StaticResource DmCaption}"
+                           Text="O roteamento é sempre ortogonal e pelo menor percurso." />
             </StackPanel>
         </GroupBox>
 
-        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,16,0,0">
-            <Button Content="Cancelar" Width="100" Margin="0,0,8,0" IsCancel="True" />
-            <Button Content="Selecionar" Width="100" IsDefault="True" Click="OnSelecionar" />
+        <!-- Seleção de circuitos (item 9) -->
+        <GroupBox Grid.Row="3" Header="Circuitos a rotear"
+                  Visibility="{Binding MostrarCircuitos, Converter={StaticResource BoolVis}}">
+            <DockPanel>
+                <DockPanel DockPanel.Dock="Top" Margin="0,0,0,6">
+                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" DockPanel.Dock="Right">
+                        <Button Style="{StaticResource DmLinkButton}" Content="Todos" Click="OnMarcarTodos" />
+                        <TextBlock Text="·" Margin="6,0" VerticalAlignment="Center" Foreground="{DynamicResource DmMuted}" />
+                        <Button Style="{StaticResource DmLinkButton}" Content="Nenhum" Click="OnMarcarNenhum" />
+                    </StackPanel>
+                    <TextBlock Text="Marque os circuitos que deseja construir:" VerticalAlignment="Center" />
+                </DockPanel>
+                <Border Style="{StaticResource DmCard}" Padding="6">
+                    <ScrollViewer VerticalScrollBarVisibility="Auto">
+                        <ItemsControl ItemsSource="{Binding Circuitos}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <CheckBox IsChecked="{Binding IsSelected}" Content="{Binding Rotulo}" />
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </ScrollViewer>
+                </Border>
+            </DockPanel>
+        </GroupBox>
+
+        <!-- Prévia (item 9) -->
+        <GroupBox Grid.Row="4" Header="Prévia (sem criar nada)"
+                  Visibility="{Binding MostrarCircuitos, Converter={StaticResource BoolVis}}">
+            <DockPanel>
+                <Button DockPanel.Dock="Right" VerticalAlignment="Top" Content="Pré-visualizar"
+                        Width="130" Margin="10,0,0,0" Click="OnPrevisualizar" />
+                <TextBlock Text="{Binding PreviaTexto}" TextWrapping="Wrap" VerticalAlignment="Center"
+                           Foreground="{DynamicResource DmMuted}" />
+            </DockPanel>
+        </GroupBox>
+
+        <StackPanel Grid.Row="5" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,16,0,0">
+            <Button Content="Cancelar" Width="110" Margin="0,0,8,0" IsCancel="True" />
+            <Button Content="Aplicar" Width="130" IsDefault="True"
+                    Style="{StaticResource DmPrimaryButton}" Click="OnAplicar" />
         </StackPanel>
-    </StackPanel>
+    </Grid>
 </Window>

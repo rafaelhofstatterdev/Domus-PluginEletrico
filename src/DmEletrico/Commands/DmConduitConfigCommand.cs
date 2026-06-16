@@ -2,6 +2,9 @@ using System.Linq;
 using Autodesk.Revit.DB;
 using Autodesk.Revit.DB.Electrical;
 using Autodesk.Revit.UI;
+using DmEletrico.Core;
+using DmEletrico.Core.Circuits;
+using DmEletrico.Core.Routing;
 using DmEletrico.UI.Routing;
 using DmEletrico.UI.Setup;
 
@@ -28,8 +31,15 @@ namespace DmEletrico.Commands
                 return Result.Cancelled;
             }
 
-            var vm = new DmConduitBuilderViewModel(tipos).WithDefaults();
-            var window = new DmConduitBuilderWindow { DataContext = vm };
+            var settings = DmProjectSettings.Read(doc);
+            var circuitos = LogicalCircuits.All(doc).Where(c => c.Painel != null).ToList();
+
+            var vm = new DmConduitBuilderViewModel(tipos, circuitos).WithDefaults();
+            var window = new DmConduitBuilderWindow
+            {
+                DataContext = vm,
+                Previsor = (opts, circs) => new ConduitBuilderService().Planejar(doc, settings, circs, opts)
+            };
             if (window.ShowDialog() != true)
                 return Result.Cancelled;
 

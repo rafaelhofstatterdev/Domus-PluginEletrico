@@ -1,0 +1,114 @@
+<Window x:Class="DmEletrico.UI.Routing.DmBuildResultWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="DmEletrico — Resultado"
+        Width="540" Height="600" MinWidth="460" MinHeight="420"
+        WindowStartupLocation="CenterScreen"
+        Background="{DynamicResource DmBg}">
+    <Window.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary Source="pack://application:,,,/DmEletrico;component/UI/Themes/DmTheme.xaml" />
+            </ResourceDictionary.MergedDictionaries>
+            <BooleanToVisibilityConverter x:Key="BoolVis" />
+        </ResourceDictionary>
+    </Window.Resources>
+
+    <Grid Margin="18">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <TextBlock Grid.Row="0" Style="{StaticResource DmHeading}" Text="Construir Conduítes — resultado" />
+
+        <!-- Status (verde/vermelho) -->
+        <TextBlock Grid.Row="1" Text="{Binding StatusTexto}" Foreground="{Binding StatusCor}"
+                   TextWrapping="Wrap" FontFamily="Segoe UI Semibold" Margin="0,0,0,10" />
+
+        <!-- Resumo -->
+        <Border Grid.Row="2" Style="{StaticResource DmCard}" Margin="0,0,0,12">
+            <WrapPanel Orientation="Horizontal">
+                <StackPanel Margin="0,0,28,0">
+                    <TextBlock Text="Circuitos" Style="{StaticResource DmCaption}" />
+                    <TextBlock Text="{Binding Circuitos}" FontSize="20" FontFamily="Segoe UI Semibold" />
+                </StackPanel>
+                <StackPanel Margin="0,0,28,0">
+                    <TextBlock Text="Conduítes" Style="{StaticResource DmCaption}" />
+                    <TextBlock Text="{Binding Conduites}" FontSize="20" FontFamily="Segoe UI Semibold" />
+                </StackPanel>
+                <StackPanel Margin="0,0,28,0">
+                    <TextBlock Text="Curvas" Style="{StaticResource DmCaption}" />
+                    <TextBlock Text="{Binding Curvas}" FontSize="20" FontFamily="Segoe UI Semibold" />
+                </StackPanel>
+                <StackPanel Margin="0,0,28,0">
+                    <TextBlock Text="Conexões" Style="{StaticResource DmCaption}" />
+                    <TextBlock Text="{Binding Conexoes}" FontSize="20" FontFamily="Segoe UI Semibold" />
+                </StackPanel>
+                <StackPanel Margin="0,0,28,0">
+                    <TextBlock Text="Não fechadas" Style="{StaticResource DmCaption}" />
+                    <TextBlock Text="{Binding FalhasTexto}" Foreground="{Binding FalhasCor}"
+                               FontSize="20" FontFamily="Segoe UI Semibold" />
+                </StackPanel>
+                <StackPanel>
+                    <TextBlock Text="Compartilhados" Style="{StaticResource DmCaption}" />
+                    <TextBlock Text="{Binding Compartilhados}" FontSize="20" FontFamily="Segoe UI Semibold" />
+                </StackPanel>
+            </WrapPanel>
+        </Border>
+
+        <!-- Pendências clicáveis -->
+        <StackPanel Grid.Row="3" Visibility="{Binding TemPendencias, Converter={StaticResource BoolVis}}">
+            <DockPanel Margin="0,0,0,4">
+                <Button DockPanel.Dock="Right" HorizontalAlignment="Right" Style="{StaticResource DmLinkButton}"
+                        Content="Selecionar todas" Click="OnSelecionarTodas" />
+                <TextBlock Text="Pontas não conectadas" Style="{StaticResource DmLabel}" />
+            </DockPanel>
+        </StackPanel>
+
+        <Grid Grid.Row="4">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="*" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+            </Grid.RowDefinitions>
+
+            <ListBox x:Name="ListaPendencias" Grid.Row="0"
+                     Visibility="{Binding TemPendencias, Converter={StaticResource BoolVis}}"
+                     ItemsSource="{Binding Pendencias}"
+                     MouseDoubleClick="OnLocalizarItem"
+                     ToolTip="Clique duplo para localizar e enquadrar no modelo.">
+                <ListBox.ItemTemplate>
+                    <DataTemplate>
+                        <TextBlock Text="{Binding Rotulo}" Margin="2" />
+                    </DataTemplate>
+                </ListBox.ItemTemplate>
+            </ListBox>
+
+            <TextBlock Grid.Row="1" Style="{StaticResource DmLabel}" Text="Avisos"
+                       Visibility="{Binding TemAvisos, Converter={StaticResource BoolVis}}" />
+
+            <ListBox Grid.Row="2" ItemsSource="{Binding Avisos}"
+                     Visibility="{Binding TemAvisos, Converter={StaticResource BoolVis}}"
+                     ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                <ListBox.ItemTemplate>
+                    <DataTemplate>
+                        <TextBlock Text="{Binding}" TextWrapping="Wrap" Margin="2" />
+                    </DataTemplate>
+                </ListBox.ItemTemplate>
+            </ListBox>
+        </Grid>
+
+        <StackPanel Grid.Row="5" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,14,0,0">
+            <Button Content="Localizar selecionada" Width="160" Margin="0,0,8,0"
+                    Visibility="{Binding TemPendencias, Converter={StaticResource BoolVis}}"
+                    Click="OnLocalizarSelecionada" />
+            <Button Content="Fechar" Width="100" IsDefault="True" IsCancel="True"
+                    Style="{StaticResource DmPrimaryButton}" Click="OnFechar" />
+        </StackPanel>
+    </Grid>
+</Window>

@@ -4,7 +4,15 @@
         Title="DmEletrico — Detalhamento do Trecho"
         Width="420" SizeToContent="Height"
         WindowStartupLocation="CenterScreen"
-        ResizeMode="NoResize">
+        ResizeMode="NoResize"
+        Background="{DynamicResource DmBg}">
+    <Window.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary Source="pack://application:,,,/DmEletrico;component/UI/Themes/DmTheme.xaml" />
+            </ResourceDictionary.MergedDictionaries>
+        </ResourceDictionary>
+    </Window.Resources>
     <StackPanel Margin="16">
         <TextBlock Text="{Binding Titulo}" FontSize="14" FontWeight="SemiBold" Margin="0,0,0,10" />
 
