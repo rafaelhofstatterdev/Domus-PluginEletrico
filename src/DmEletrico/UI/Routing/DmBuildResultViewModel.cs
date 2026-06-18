@@ -58,13 +58,13 @@ namespace DmEletrico.UI.Routing
             : $"{Falhas} ponta(s) não fecharam ligação. Clique para localizar no modelo.";
 
         public Brush StatusCor => Sucesso
-            ? new SolidColorBrush(Color.FromRgb(0x1E, 0x7E, 0x34))   // verde
-            : new SolidColorBrush(Color.FromRgb(0xC0, 0x39, 0x2B));  // vermelho
+            ? new SolidColorBrush(System.Windows.Media.Color.FromRgb(0x1E, 0x7E, 0x34))   // verde
+            : new SolidColorBrush(System.Windows.Media.Color.FromRgb(0xC0, 0x39, 0x2B));  // vermelho
 
         public string FalhasTexto => Falhas == 0 ? "0" : Falhas.ToString();
         public Brush FalhasCor => Falhas == 0
-            ? new SolidColorBrush(Color.FromRgb(0x1E, 0x7E, 0x34))
-            : new SolidColorBrush(Color.FromRgb(0xC0, 0x39, 0x2B));
+            ? new SolidColorBrush(System.Windows.Media.Color.FromRgb(0x1E, 0x7E, 0x34))
+            : new SolidColorBrush(System.Windows.Media.Color.FromRgb(0xC0, 0x39, 0x2B));
 
         public IList<ElementId> IdsPendentes => Pendencias.Select(p => p.Id).ToList();
 
