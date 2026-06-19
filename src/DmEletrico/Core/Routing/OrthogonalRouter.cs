@@ -41,25 +41,49 @@ namespace DmEletrico.Core.Routing
         /// <summary>
         /// Roteamento "pela parede/piso": percurso ortogonal mantido na altura dos
         /// dispositivos — horizontal no plano e vertical para vencer o desnível,
-        /// sem subir até o teto.
+        /// sem subir até o teto. <paramref name="xPrimeiro"/> escolhe a ordem do "L"
+        /// (corre em X antes de Y, ou o contrário); o comprimento é o mesmo, mas a
+        /// ordem decide se o trecho continua o stub lateral do conector.
         /// </summary>
-        public static IList<XYZ> RouteParede(XYZ from, XYZ to)
+        public static IList<XYZ> RouteParede(XYZ from, XYZ to, bool xPrimeiro = true)
         {
-            // Estritamente ortogonal (Manhattan): X, depois Y, depois Z — nunca
-            // diagonal, para hugar parede/piso em vez de cruzar o vazio.
-            var pontos = new List<XYZ>
-            {
-                from,
-                new XYZ(to.X, from.Y, from.Z), // corre em X na altura de origem
-                new XYZ(to.X, to.Y, from.Z),   // corre em Y na altura de origem
-                to                             // sobe/desce até o destino
-            };
+            // Estritamente ortogonal (Manhattan): nunca diagonal, para hugar
+            // parede/piso em vez de cruzar o vazio.
+            var pontos = xPrimeiro
+                ? new List<XYZ>
+                {
+                    from,
+                    new XYZ(to.X, from.Y, from.Z), // corre em X na altura de origem
+                    new XYZ(to.X, to.Y, from.Z),   // corre em Y na altura de origem
+                    to                             // sobe/desce até o destino
+                }
+                : new List<XYZ>
+                {
+                    from,
+                    new XYZ(from.X, to.Y, from.Z), // corre em Y na altura de origem
+                    new XYZ(to.X, to.Y, from.Z),   // corre em X na altura de origem
+                    to                             // sobe/desce até o destino
+                };
             return Dedupe(pontos);
         }
 
-        /// <summary>Roteamento "pelo teto": sobe à espinha, corre e desce.</summary>
-        public static IList<XYZ> RouteTeto(XYZ from, XYZ to, double spineElevation)
-            => Route(from, to, spineElevation);
+        /// <summary>
+        /// Roteamento "pelo teto": sobe à espinha, corre e desce.
+        /// <paramref name="xPrimeiro"/> escolhe se corre em X ou em Y primeiro na espinha.
+        /// </summary>
+        public static IList<XYZ> RouteTeto(XYZ from, XYZ to, double spineElevation, bool xPrimeiro = true)
+        {
+            if (xPrimeiro) return Route(from, to, spineElevation);
+            var pontos = new List<XYZ>
+            {
+                from,
+                new XYZ(from.X, from.Y, spineElevation), // sobe à espinha
+                new XYZ(from.X, to.Y,   spineElevation), // corre em Y
+                new XYZ(to.X,   to.Y,   spineElevation), // corre em X
+                to                                       // desce ao destino
+            };
+            return Dedupe(pontos);
+        }
 
         /// <summary>
         /// Snapa um vetor ao eixo principal (±X, ±Y ou ±Z) mais próximo. Conectores

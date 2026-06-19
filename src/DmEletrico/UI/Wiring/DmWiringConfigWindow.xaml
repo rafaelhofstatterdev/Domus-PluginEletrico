@@ -4,9 +4,15 @@
         xmlns:conv="clr-namespace:DmEletrico.UI.Converters"
         Title="DmEletrico — Configuração de Fiação"
         Width="560" Height="540"
-        WindowStartupLocation="CenterScreen">
+        WindowStartupLocation="CenterScreen"
+        Background="{DynamicResource DmBg}">
     <Window.Resources>
-        <conv:FlexibleDoubleConverter x:Key="Dbl" />
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary Source="pack://application:,,,/DmEletrico;component/UI/Themes/DmTheme.xaml" />
+            </ResourceDictionary.MergedDictionaries>
+            <conv:FlexibleDoubleConverter x:Key="Dbl" />
+        </ResourceDictionary>
     </Window.Resources>
     <DockPanel Margin="16">
 

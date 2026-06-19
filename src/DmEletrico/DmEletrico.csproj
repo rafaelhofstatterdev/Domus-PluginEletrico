@@ -27,7 +27,12 @@
     <Copy SourceFiles="$(MSBuildProjectDirectory)\Resources\DmEletrico.addin"
           DestinationFolder="$(RevitAddinsDir)"
           SkipUnchangedFiles="false" />
-    <Message Importance="high" Text="DmEletrico: .addin copiado para $(RevitAddinsDir)" />
+    <!-- Copia o assembly (e o PDB para depuração) ao lado do .addin, que o referencia
+         por caminho relativo. Mantém a instalação portável e atualizada a cada build. -->
+    <Copy SourceFiles="$(TargetPath);$(TargetDir)$(TargetName).pdb"
+          DestinationFolder="$(RevitAddinsDir)"
+          SkipUnchangedFiles="false" />
+    <Message Importance="high" Text="DmEletrico: .addin + DmEletrico.dll instalados em $(RevitAddinsDir)" />
   </Target>
 
 </Project>

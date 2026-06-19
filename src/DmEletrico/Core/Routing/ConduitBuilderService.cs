@@ -16,8 +16,12 @@ namespace DmEletrico.Core.Routing
         public int ConduitesCriados { get; set; }
         public int CurvasCriadas { get; set; }
         public int Conexoes { get; set; }
+        public int ConexoesFalhas { get; set; }
         public int TrechosCompartilhados { get; set; }
         public List<string> Avisos { get; } = new();
+
+        /// <summary>Elementos cujo conduíte ficou encostado mas sem ligação — para a UI dar zoom/destaque.</summary>
+        public List<ElementId> ElementosNaoConectados { get; } = new();
 
         public override string ToString()
         {
@@ -26,6 +30,8 @@ namespace DmEletrico.Core.Routing
             sb.AppendLine($"Conduítes criados: {ConduitesCriados}");
             sb.AppendLine($"Curvas (fittings) criadas: {CurvasCriadas}");
             sb.AppendLine($"Conexões a dispositivos/painel: {Conexoes}");
+            if (ConexoesFalhas > 0)
+                sb.AppendLine($"Conexões NÃO fechadas: {ConexoesFalhas}");
             sb.AppendLine($"Trechos compartilhados (multi-circuito): {TrechosCompartilhados}");
             if (Avisos.Count > 0)
             {
@@ -35,6 +41,18 @@ namespace DmEletrico.Core.Routing
             }
             return sb.ToString();
         }
+    }
+
+    /// <summary>Resumo de uma PRÉVIA (dry-run) do roteamento, sem criar nada (item 9).</summary>
+    public sealed class ConduitPlano
+    {
+        public int Circuitos { get; set; }
+        public int Trechos { get; set; }
+        public int Curvas { get; set; }
+        public double ComprimentoM { get; set; }
+
+        public override string ToString()
+            => $"Circuitos: {Circuitos}   •   Trechos: {Trechos}   •   Curvas: {Curvas}   •   Comprimento: {ComprimentoM:F1} m";
     }
 
     /// <summary>
@@ -72,8 +90,11 @@ namespace DmEletrico.Core.Routing
             return BuildForCircuits(doc, settings, circuitos, options);
         }
 
+        /// <param name="onProgresso">Callback (feitos, total) chamado por circuito (item 10).</param>
+        /// <param name="cancelado">Consultado antes de cada circuito; true interrompe (item 10).</param>
         public ConduitBuildReport BuildForCircuits(
-            Document doc, DmProjectSettings settings, IEnumerable<LogicalCircuit> circuitos, ConduitBuildOptions? options = null)
+            Document doc, DmProjectSettings settings, IEnumerable<LogicalCircuit> circuitos,
+            ConduitBuildOptions? options = null, Action<int, int>? onProgresso = null, Func<bool>? cancelado = null)
         {
             var report = new ConduitBuildReport();
             options ??= ConduitBuildOptions.Default(doc);
@@ -85,14 +106,70 @@ namespace DmEletrico.Core.Routing
                 return report;
             }
 
+            var lista = circuitos.ToList();
+            int total = lista.Count, feitos = 0;
+            onProgresso?.Invoke(0, total);
+
             var metas = new List<ConduitMeta>();
-            foreach (var c in circuitos)
+            foreach (var c in lista)
             {
+                if (cancelado != null && cancelado())
+                {
+                    report.Avisos.Add("Operação cancelada — os circuitos restantes não foram roteados.");
+                    break;
+                }
                 try { ProcessCircuit(doc, settings, c, tetoId, paredeId, options, report, metas); }
                 catch (Exception ex) { report.Avisos.Add($"Circuito {c.Quadro}/{c.Numero}: {ex.Message}"); }
+                onProgresso?.Invoke(++feitos, total);
             }
             AgregarTrechosCompartilhados(metas, report);
+            RepararEValidar(doc, metas.Select(m => m.Conduit), report);
             return report;
+        }
+
+        /// <summary>
+        /// PRÉVIA (dry-run) — calcula a rota dos circuitos sem criar nada no modelo
+        /// (item 9). Usa a mesma árvore mínima e os mesmos caminhos da construção, então
+        /// o número de trechos/curvas e o comprimento batem com o que seria criado.
+        /// Não deve abrir transação: é puramente leitura.
+        /// </summary>
+        public ConduitPlano Planejar(
+            Document doc, DmProjectSettings settings, IEnumerable<LogicalCircuit> circuitos, ConduitBuildOptions? options = null)
+        {
+            options ??= ConduitBuildOptions.Default(doc);
+            var plano = new ConduitPlano();
+
+            foreach (var circuito in circuitos)
+            {
+                if (circuito.Painel == null || circuito.Dispositivos.Count == 0) continue;
+                plano.Circuitos++;
+
+                var nodes = new List<Element> { circuito.Painel };
+                nodes.AddRange(circuito.Dispositivos);
+                var custo = MatrizCustos(nodes, options, settings);
+
+                var naArvore = new bool[nodes.Count];
+                naArvore[0] = true;
+                for (int restantes = nodes.Count - 1; restantes > 0; restantes--)
+                {
+                    int de = -1, para = -1; double melhor = double.MaxValue;
+                    for (int i = 0; i < nodes.Count; i++)
+                    {
+                        if (!naArvore[i]) continue;
+                        for (int j = 0; j < nodes.Count; j++)
+                            if (!naArvore[j] && custo[i, j] < melhor) { melhor = custo[i, j]; de = i; para = j; }
+                    }
+                    if (para < 0) break;
+                    naArvore[para] = true;
+
+                    var caminho = CaminhoEntre(nodes[de], nodes[para], options, settings);
+                    plano.Trechos += Math.Max(0, caminho.Count - 1);
+                    plano.Curvas += Math.Max(0, caminho.Count - 2);
+                    plano.ComprimentoM += UnitUtils.ConvertFromInternalUnits(
+                        OrthogonalRouter.Comprimento(caminho), UnitTypeId.Meters);
+                }
+            }
+            return plano;
         }
 
         private void ProcessCircuit(
@@ -124,10 +201,18 @@ namespace DmEletrico.Core.Routing
             // dispositivo voltar isolado ao quadro.
             var nodes = new List<Element> { panel };
             nodes.AddRange(dispositivos);
-            var pos = nodes.Select(Origem).ToList();
+
+            // Peso de cada aresta = comprimento REALMENTE roteado (ortogonal + stubs +
+            // espinha), e não a distância em linha reta. Com o peso euclidiano a árvore
+            // mínima era "mínima" no espaço errado e o conduíte não seguia o menor
+            // percurso instalado; aqui ela enxerga o metal que de fato seria criado.
+            var custo = MatrizCustos(nodes, options, settings);
+
             var naArvore = new bool[nodes.Count];
             naArvore[0] = true;
 
+            // 1ª passada: monta a árvore (Prim) coletando as arestas, sem rotear ainda.
+            var arestas = new List<(int de, int para)>();
             for (int restantes = nodes.Count - 1; restantes > 0; restantes--)
             {
                 int de = -1, para = -1;
@@ -138,27 +223,82 @@ namespace DmEletrico.Core.Routing
                     for (int j = 0; j < nodes.Count; j++)
                     {
                         if (naArvore[j]) continue;
-                        var d = pos[i].DistanceTo(pos[j]);
+                        var d = custo[i, j];
                         if (d < melhor) { melhor = d; de = i; para = j; }
                     }
                 }
                 if (para < 0) break;
                 naArvore[para] = true;
+                arestas.Add((de, para));
+            }
 
-                RotearAresta(doc, nodes[de], nodes[para], tetoId, paredeId, levelId,
+            // Atribuição GLOBAL de conectores por nó (item 4): cada nó-junção distribui
+            // suas arestas pelos conectores que melhor as encaram, de uma vez. Sem isto,
+            // uma aresta distante roubava o conector que apontava para a vizinha (o
+            // conduíte parecia "vir do lado errado").
+            var viaTeto = options.Caminho == CaminhoConduite.Teto;
+            var (connA, connB) = AtribuirConectores(nodes, arestas, viaTeto);
+
+            // 2ª passada: cria a geometria usando o conector já reservado para cada ponta.
+            for (int k = 0; k < arestas.Count; k++)
+            {
+                var (de, para) = arestas[k];
+                RotearAresta(doc, nodes[de], nodes[para], connA[k], connB[k], tetoId, paredeId, levelId,
                     potenciaVa, nCondutores, poles, chave, circuito.Numero, options, settings, report, metas);
             }
         }
 
         /// <summary>
+        /// Matriz simétrica de custos das arestas (item 1). O custo é o comprimento do
+        /// caminho ortogonal que <see cref="RotearAresta"/> de fato criaria — calculado
+        /// uma única vez, antes de rotear, com todos os conectores ainda livres. É esse
+        /// custo (não a distância em linha reta) que faz a árvore mínima escolher o
+        /// menor percurso real.
+        /// </summary>
+        private double[,] MatrizCustos(IReadOnlyList<Element> nodes, ConduitBuildOptions options, DmProjectSettings settings)
+        {
+            int n = nodes.Count;
+            var custo = new double[n, n];
+            for (int i = 0; i < n; i++)
+                for (int j = i + 1; j < n; j++)
+                {
+                    double c;
+                    try { c = OrthogonalRouter.Comprimento(CaminhoEntre(nodes[i], nodes[j], options, settings)); }
+                    catch { c = Origem(nodes[i]).DistanceTo(Origem(nodes[j])); } // fallback: linha reta
+                    custo[i, j] = c;
+                    custo[j, i] = c;
+                }
+            return custo;
+        }
+
+        /// <summary>
+        /// Monta o caminho ortogonal entre dois nós escolhendo os conectores de cada
+        /// ponta — exatamente o que <see cref="RotearAresta"/> faz para criar a
+        /// geometria. Compartilhado com a matriz de custos para que estimativa e
+        /// criação sigam a mesma rota.
+        /// </summary>
+        private IList<XYZ> CaminhoEntre(Element a, Element b, ConduitBuildOptions options, DmProjectSettings settings)
+        {
+            var locA = Origem(a);
+            var locB = Origem(b);
+            var viaTeto = options.Caminho == CaminhoConduite.Teto;
+            var conA = EscolherConectorConduite(a, locB, viaTeto);
+            var conB = EscolherConectorConduite(b, locA, viaTeto);
+            var ptA = conA?.Origin ?? locA;
+            var ptB = conB?.Origin ?? locB;
+            var spineZ = SpineElevation(conA, ptA, conB, ptB);
+            return CaminhoComStubs(conA, ptA, conB, ptB, spineZ, options.Caminho, settings);
+        }
+
+        /// <summary>
         /// Roteia e cria os conduítes de UMA aresta da árvore (quadro→dispositivo ou
-        /// dispositivo→dispositivo): escolhe os conectores de cada ponta, monta o
-        /// caminho ortogonal, cria conduítes/curvas, conecta as pontas e aplica os
-        /// parâmetros elétricos. Cada conector é escolhido entre os AINDA livres, então
-        /// um nó-junção distribui suas arestas por conectores diferentes.
+        /// dispositivo→dispositivo): monta o caminho ortogonal, cria conduítes/curvas,
+        /// conecta as pontas e aplica os parâmetros elétricos. Os conectores das duas
+        /// pontas (<paramref name="conA"/>/<paramref name="conB"/>) já vêm reservados
+        /// pela atribuição global do nó (item 4).
         /// </summary>
         private void RotearAresta(
-            Document doc, Element elemA, Element elemB,
+            Document doc, Element elemA, Element elemB, Connector? conA, Connector? conB,
             ElementId tetoId, ElementId paredeId, ElementId levelId,
             double potenciaVa, int nCondutores, int poles, string chave, string circuitoNumero,
             ConduitBuildOptions options, DmProjectSettings settings,
@@ -167,9 +307,6 @@ namespace DmEletrico.Core.Routing
             var locA = Origem(elemA);
             var locB = Origem(elemB);
 
-            var viaTeto = options.Caminho == CaminhoConduite.Teto;
-            var conA = EscolherConectorConduite(elemA, locB, viaTeto);
-            var conB = EscolherConectorConduite(elemB, locA, viaTeto);
             var ptA = conA?.Origin ?? locA;
             var ptB = conB?.Origin ?? locB;
 
@@ -238,6 +375,7 @@ namespace DmEletrico.Core.Routing
             }
 
             var levelId = ResolveLevelId(doc, elems[0]);
+            var criados = new List<Conduit>();
 
             for (int i = 0; i < elems.Count - 1; i++)
             {
@@ -267,6 +405,7 @@ namespace DmEletrico.Core.Routing
                 var conduits = CriarConduites(doc, tetoId, paredeId, levelId, caminho, report, diamFeet);
                 CriarCurvas(doc, conduits, report);
                 ConectarPontas(conduits, conA, conB, report);
+                criados.AddRange(conduits);
 
                 foreach (var c in conduits)
                 {
@@ -276,6 +415,7 @@ namespace DmEletrico.Core.Routing
                 }
             }
 
+            RepararEValidar(doc, criados, report);
             return report;
         }
 
@@ -314,6 +454,101 @@ namespace DmEletrico.Core.Routing
                     SetString(m.Conduit, DmParameters.CircuitosNoTrecho, numeros);
                 }
             }
+        }
+
+        // ===== Passe final: reparo + validação (item 6) =====
+
+        /// <summary>
+        /// Passe final (item 6) executado depois de criar toda a malha. Em três etapas:
+        ///   1) RELIGA pontas de conduíte coincidentes com um conector de conduíte livre
+        ///      de dispositivo/painel (recupera ligações que a construção não fechou,
+        ///      ex.: ponta que caiu sobre um conector diferente do mirado);
+        ///   2) UNE pontas de conduítes vizinhos que se encostam mas não fecharam (junção
+        ///      colinear que o cotovelo não cobriu);
+        ///   3) VALIDA: o que sobrar encostado num conector de dispositivo é a contagem
+        ///      autoritativa de falhas e vai para <see cref="ConduitBuildReport.ElementosNaoConectados"/>,
+        ///      que a UI usa para selecionar/enquadrar exatamente onde ficou solto.
+        /// </summary>
+        private void RepararEValidar(Document doc, IEnumerable<Conduit> criados, ConduitBuildReport report)
+        {
+            var conduits = criados.Where(c => c != null && c.IsValidObject).Distinct().ToList();
+            if (conduits.Count == 0) return;
+
+            var alvos = ConectoresConduiteDispositivos(doc);
+
+            // 1) Reparo conduíte → dispositivo.
+            foreach (var conduit in conduits)
+            {
+                var man = conduit.ConnectorManager;
+                if (man == null) continue;
+                foreach (Connector cc in man.Connectors)
+                {
+                    if (cc.IsConnected) continue;
+                    var alvo = AlvoCoincidente(alvos, cc.Origin);
+                    if (alvo != null && ConectarSeValido(cc, alvo)) report.Conexoes++;
+                }
+            }
+
+            // 2) Reparo conduíte → conduíte (junções coladas que o cotovelo não fechou).
+            var pontas = new List<Connector>();
+            foreach (var conduit in conduits)
+            {
+                var man = conduit.ConnectorManager;
+                if (man == null) continue;
+                foreach (Connector cc in man.Connectors)
+                    if (!cc.IsConnected) pontas.Add(cc);
+            }
+            for (int i = 0; i < pontas.Count; i++)
+                for (int j = i + 1; j < pontas.Count; j++)
+                {
+                    var a = pontas[i]; var b = pontas[j];
+                    if (a.IsConnected || b.IsConnected) continue;
+                    if (a.Origin.DistanceTo(b.Origin) > CoincTolFeet) continue;
+                    try { a.ConnectTo(b); } catch { /* não colinear: precisaria de fitting */ }
+                }
+
+            // 3) Validação autoritativa: pontas ainda soltas sobre um conector de dispositivo.
+            report.ElementosNaoConectados.Clear();
+            int falhas = 0;
+            foreach (var conduit in conduits)
+            {
+                var man = conduit.ConnectorManager;
+                if (man == null) continue;
+                foreach (Connector cc in man.Connectors)
+                {
+                    if (cc.IsConnected) continue;
+                    var alvo = AlvoCoincidente(alvos, cc.Origin);
+                    if (alvo == null) continue;
+                    falhas++;
+                    var ownerId = alvo.Owner?.Id;
+                    if (ownerId != null && ownerId != ElementId.InvalidElementId)
+                        report.ElementosNaoConectados.Add(ownerId);
+                }
+            }
+            report.ConexoesFalhas = falhas;
+            if (falhas > 0)
+                report.Avisos.Add($"{falhas} ponta(s) ficaram encostadas num dispositivo sem fechar a ligação — destacadas na vista.");
+        }
+
+        /// <summary>Todos os conectores de conduíte das famílias (dispositivos/painéis) do documento.</summary>
+        private static List<Connector> ConectoresConduiteDispositivos(Document doc)
+        {
+            var res = new List<Connector>();
+            foreach (var fi in new FilteredElementCollector(doc).OfClass(typeof(FamilyInstance)).Cast<FamilyInstance>())
+            {
+                var man = fi.MEPModel?.ConnectorManager;
+                if (man == null) continue;
+                foreach (Connector c in man.Connectors)
+                    if (c.Domain == Domain.DomainCableTrayConduit) res.Add(c);
+            }
+            return res;
+        }
+
+        private static Connector? AlvoCoincidente(List<Connector> alvos, XYZ pt)
+        {
+            foreach (var a in alvos)
+                if (!a.IsConnected && a.Origin.DistanceTo(pt) <= CoincTolFeet) return a;
+            return null;
         }
 
         // ===== Geometria =====
@@ -355,21 +590,46 @@ namespace DmEletrico.Core.Routing
                 var con1 = FindConnectorAt(conduits[i], juncao);
                 var con2 = FindConnectorAt(conduits[i + 1], juncao);
                 if (con1 == null || con2 == null) continue;
+
+                // Não criar curva sobre um conector já ligado: seria "pegar" a conexão
+                // de outra junção e produzir geometria inválida (item 5).
+                if (con1.IsConnected || con2.IsConnected) continue;
+
+                // Só vale curva quando há de fato uma mudança de direção. Conectores
+                // colineares (mesma reta → dot ≈ -1) ou em dobra/sobreposição
+                // (dot ≈ +1) não geram cotovelo válido; evita o fitting impossível.
+                var d1 = con1.CoordinateSystem.BasisZ;
+                var d2 = con2.CoordinateSystem.BasisZ;
+                if (!d1.IsZeroLength() && !d2.IsZeroLength()
+                    && System.Math.Abs(d1.Normalize().DotProduct(d2.Normalize())) > 0.99)
+                    continue;
+
                 try
                 {
                     // NewElbowFitting respeita as Routing Preferences do ConduitType.
                     doc.Create.NewElbowFitting(con1, con2);
                     report.CurvasCriadas++;
                 }
-                catch { /* colinear/não suportado */ }
+                catch { /* não suportado pelo tipo */ }
             }
         }
 
         private void ConectarPontas(List<Conduit> conduits, Connector? conInicio, Connector? conFim, ConduitBuildReport report)
         {
             if (conduits.Count == 0) return;
-            if (TentarConectar(conduits[0], conInicio)) report.Conexoes++;
-            if (TentarConectar(conduits[conduits.Count - 1], conFim)) report.Conexoes++;
+            RegistrarConexao(TentarConectar(conduits[0], conInicio), conInicio, report);
+            RegistrarConexao(TentarConectar(conduits[conduits.Count - 1], conFim), conFim, report);
+        }
+
+        /// <summary>
+        /// Conta as conexões fechadas durante a construção. A contagem de FALHAS e a
+        /// lista de elementos soltos não são feitas aqui: ficam a cargo do passe final
+        /// <see cref="RepararEValidar"/> (item 6), que é a autoridade depois do reparo —
+        /// assim uma ponta religada no reparo não aparece como falha.
+        /// </summary>
+        private static void RegistrarConexao(bool ok, Connector? alvo, ConduitBuildReport report)
+        {
+            if (ok) report.Conexoes++;
         }
 
         /// <summary>
@@ -383,17 +643,31 @@ namespace DmEletrico.Core.Routing
         {
             if (alvo == null || alvo.IsConnected) return false;
             var cc = FindConnectorAt(conduit, alvo.Origin);
-            if (cc == null || cc.IsConnected) return false;
+            if (cc == null) return false;
+            return ConectarSeValido(cc, alvo);
+        }
 
-            // Coincidência de origem.
-            if (cc.Origin.DistanceTo(alvo.Origin) > UnitUtils.ConvertToInternalUnits(0.003, UnitTypeId.Meters))
-                return false;
+        /// <summary>
+        /// Conecta dois conectores SOMENTE quando a geometria é perfeita: coincidentes
+        /// (≤3 mm) e anti-paralelos (dot ≤ −0,9). Conexão "quase válida" é o que faz o
+        /// Revit tentar mover o conduíte e falhar ("direção oposta / sem espaço"); aqui
+        /// ela simplesmente não é tentada (fica encostada, sem erro). Usado tanto na
+        /// construção quanto no passe de reparo (item 6).
+        /// </summary>
+        private static readonly double CoincTolFeet = UnitUtils.ConvertToInternalUnits(0.003, UnitTypeId.Meters);
 
-            // Anti-paralelismo exato (os conectores precisam se encarar).
+        private static bool ConectarSeValido(Connector cc, Connector alvo)
+        {
+            if (cc.IsConnected || alvo.IsConnected) return false;
+            if (cc.Origin.DistanceTo(alvo.Origin) > CoincTolFeet) return false;
+
+            // Anti-paralelismo: como o item 3 garante a ponta colinear ao eixo do
+            // conector, uma ligação legítima tem dot ≈ −1; o limiar −0,9 rejeita as
+            // "quase válidas" que o Revit distorce em conexão inválida (item 5).
             var da = alvo.CoordinateSystem.BasisZ;
             var dc = cc.CoordinateSystem.BasisZ;
             if (da.IsZeroLength() || dc.IsZeroLength()) return false;
-            if (da.Normalize().DotProduct(dc.Normalize()) > -0.7) return false;
+            if (da.Normalize().DotProduct(dc.Normalize()) > -0.9) return false;
 
             try { cc.ConnectTo(alvo); return true; }
             catch { return false; }
@@ -477,26 +751,17 @@ namespace DmEletrico.Core.Routing
             else if (dA < minLeg) spineZ = startMid.Z;
             else if (dB < minLeg) spineZ = endMid.Z;
 
-            var middle = EscolherCaminho(startMid, endMid, spineZ, caminho, settings);
-
-            // Se o caminho dobraria 180° logo após o stub (rota contra o eixo do
-            // conector), abandona o stub desse lado e parte direto do conector.
-            if (conA != null && Reverte(conA.Origin, startMid, middle, daPonta: true))
-            {
-                startMid = conA.Origin;
-                middle = EscolherCaminho(startMid, endMid, spineZ, caminho, settings);
-            }
-            if (conB != null && Reverte(conB.Origin, endMid, middle, daPonta: false))
-            {
-                endMid = conB.Origin;
-                middle = EscolherCaminho(startMid, endMid, spineZ, caminho, settings);
-            }
-
-            var pts = new List<XYZ>();
-            if (conA != null && startMid != conA.Origin) pts.Add(conA.Origin);
-            foreach (var p in middle) pts.Add(p);
-            if (conB != null && endMid != conB.Origin) pts.Add(conB.Origin);
-            return SimplificarColineares(Dedupe(pts));
+            // O stub axial NUNCA é abandonado. Ele garante que o conduíte nasce/termina
+            // colinear ao eixo do conector e, portanto, ANTI-PARALELO a ele — condição
+            // que o ConnectTo exige para fechar a conexão (item 3).
+            //
+            // Tenta as DUAS ordens do "L" (X-primeiro e Y-primeiro) e fica com a de menos
+            // vértices (item 2): o comprimento Manhattan é o mesmo, mas a ordem decide se
+            // o trecho CONTINUA o stub lateral do conector (funde e poupa uma curva) ou
+            // vira logo de saída. Menos curvas = trecho mais limpo e menos fittings.
+            var melhor = MontarComStubs(EscolherCaminho(startMid, endMid, spineZ, caminho, settings, true), conA, conB);
+            var alt = MontarComStubs(EscolherCaminho(startMid, endMid, spineZ, caminho, settings, false), conA, conB);
+            return alt.Count < melhor.Count ? alt : melhor;
         }
 
         /// <summary>
@@ -525,18 +790,6 @@ namespace DmEletrico.Core.Routing
                        : Axialidade(d) >= 0.9 ? "lateral axial"
                        : "diagonal";
             return $"{dir} ({d.X:F2}, {d.Y:F2}, {d.Z:F2})";
-        }
-
-        /// <summary>True se a rota dobra ~180° na emenda do stub com o caminho do meio.</summary>
-        private static bool Reverte(XYZ origem, XYZ stubEnd, IList<XYZ> middle, bool daPonta)
-        {
-            if (middle.Count < 2) return false;
-            var dStub = stubEnd - origem;
-            XYZ dNext = daPonta
-                ? middle[1] - middle[0]
-                : middle[middle.Count - 2] - middle[middle.Count - 1];
-            if (dStub.IsZeroLength() || dNext.IsZeroLength()) return false;
-            return dStub.Normalize().DotProduct(dNext.Normalize()) < -0.9;
         }
 
         /// <summary>
@@ -578,15 +831,31 @@ namespace DmEletrico.Core.Routing
             return result;
         }
 
-        private static IList<XYZ> EscolherCaminho(XYZ a, XYZ b, double spineZ, CaminhoConduite caminho, DmProjectSettings settings)
+        private static IList<XYZ> EscolherCaminho(XYZ a, XYZ b, double spineZ, CaminhoConduite caminho, DmProjectSettings settings, bool xPrimeiro)
         {
             // Ambos/Direto → linha reta (qualquer ângulo, incl. 45°), igual ao OFElétrico.
+            // Não há ordem de "L" a escolher; ignora xPrimeiro.
             if (settings.Modo == ModoRoteamento.Direto || caminho == CaminhoConduite.Ambos)
                 return OrthogonalRouter.RouteDireto(a, b);
             // Teto → sobe à espinha, corre, desce; Parede → ortogonal no plano.
             return caminho == CaminhoConduite.Teto
-                ? OrthogonalRouter.RouteTeto(a, b, spineZ)
-                : OrthogonalRouter.RouteParede(a, b);
+                ? OrthogonalRouter.RouteTeto(a, b, spineZ, xPrimeiro)
+                : OrthogonalRouter.RouteParede(a, b, xPrimeiro);
+        }
+
+        /// <summary>
+        /// Acrescenta os stubs axiais (origem de cada conector) às pontas do caminho do
+        /// meio e simplifica: funde pontos próximos e remove vértices colineares. É aqui
+        /// que o stub se funde com o primeiro/último trecho quando a ordem do "L"
+        /// continua o eixo do conector, poupando uma curva (item 2).
+        /// </summary>
+        private static IList<XYZ> MontarComStubs(IList<XYZ> middle, Connector? conA, Connector? conB)
+        {
+            var pts = new List<XYZ>();
+            if (conA != null) pts.Add(conA.Origin);
+            foreach (var p in middle) pts.Add(p);
+            if (conB != null) pts.Add(conB.Origin);
+            return SimplificarColineares(Dedupe(pts));
         }
 
         // ===== Conectores =====
@@ -635,17 +904,114 @@ namespace DmEletrico.Core.Routing
                 if (c.Domain != Domain.DomainCableTrayConduit) continue;
                 fallback ??= c;
 
-                var eixo = AxisOut(c); // eixo EXATO apontando para fora
-
-                // Descarta conectores que apontam para dentro do dispositivo.
-                var paraFora = c.Origin - centro;
-                if (!paraFora.IsZeroLength() && eixo.DotProduct(paraFora.Normalize()) < -0.3) continue;
-
-                // Maior = melhor: alinhamento com a direção desejada (domina) + axialidade.
-                var score = eixo.DotProduct(desejada) * 10.0 + Axialidade(eixo) * 1.5;
+                var score = ScoreConector(c, desejada, centro);
                 if (score > bestScore) { bestScore = score; best = c; }
             }
             return best ?? fallback;
+        }
+
+        /// <summary>
+        /// Atribui, para cada nó, qual conector de conduíte vai para cada aresta
+        /// incidente — resolvendo o nó inteiro de uma vez (item 4). Faz um casamento
+        /// guloso por melhor alinhamento (aresta × eixo do conector), aproximando o
+        /// emparelhamento de peso máximo, para que cada saída use o conector que de
+        /// fato a encara. Roda antes de qualquer conexão, com todos os conectores livres.
+        /// Retorna, por índice de aresta, o conector da ponta A (nó "de") e da ponta B.
+        /// </summary>
+        private (Connector?[] connA, Connector?[] connB) AtribuirConectores(
+            IReadOnlyList<Element> nodes, IReadOnlyList<(int de, int para)> arestas, bool viaTeto)
+        {
+            var connA = new Connector?[arestas.Count];
+            var connB = new Connector?[arestas.Count];
+
+            for (int n = 0; n < nodes.Count; n++)
+            {
+                // Endpoints incidentes a este nó e a direção que cada um quer encarar.
+                var eps = new List<(int k, bool ladoA, XYZ dir)>();
+                var locN = Origem(nodes[n]);
+                for (int k = 0; k < arestas.Count; k++)
+                {
+                    var (de, para) = arestas[k];
+                    if (de == n) eps.Add((k, true, viaTeto ? XYZ.BasisZ : Dir(locN, Origem(nodes[para]))));
+                    if (para == n) eps.Add((k, false, viaTeto ? XYZ.BasisZ : Dir(locN, Origem(nodes[de]))));
+                }
+                if (eps.Count == 0) continue;
+
+                var livres = ConectoresConduiteLivres(nodes[n]);
+                if (livres.Count == 0) continue;
+                var centro = CentroDe(nodes[n]);
+
+                // Candidatos (endpoint, conector, score), ordenados do melhor para o pior.
+                var cand = new List<(int ei, int ci, double s)>();
+                for (int ei = 0; ei < eps.Count; ei++)
+                    for (int ci = 0; ci < livres.Count; ci++)
+                    {
+                        var s = ScoreConector(livres[ci], eps[ei].dir, centro);
+                        if (!double.IsNegativeInfinity(s)) cand.Add((ei, ci, s));
+                    }
+                cand.Sort((x, y) => y.s.CompareTo(x.s));
+
+                var epOk = new bool[eps.Count];
+                var ciOk = new bool[livres.Count];
+                foreach (var (ei, ci, _) in cand)
+                {
+                    if (epOk[ei] || ciOk[ci]) continue;
+                    epOk[ei] = true; ciOk[ci] = true;
+                    Atribui(eps[ei], livres[ci], connA, connB);
+                }
+
+                // Sobrando arestas (mais arestas que conectores): reusam o conector mais
+                // alinhado — vira uma junção/tê, mas nenhuma aresta fica sem ponta.
+                for (int ei = 0; ei < eps.Count; ei++)
+                {
+                    if (epOk[ei]) continue;
+                    Connector? melhor = null; double best = double.NegativeInfinity;
+                    foreach (var c in livres)
+                    {
+                        var s = ScoreConector(c, eps[ei].dir, centro);
+                        if (s > best) { best = s; melhor = c; }
+                    }
+                    if (melhor != null) Atribui(eps[ei], melhor, connA, connB);
+                }
+            }
+            return (connA, connB);
+        }
+
+        private static void Atribui((int k, bool ladoA, XYZ dir) ep, Connector c, Connector?[] connA, Connector?[] connB)
+        {
+            if (ep.ladoA) connA[ep.k] = c; else connB[ep.k] = c;
+        }
+
+        private static XYZ Dir(XYZ from, XYZ to)
+        {
+            var v = to - from;
+            return v.IsZeroLength() ? XYZ.BasisX : v.Normalize();
+        }
+
+        /// <summary>
+        /// Pontuação de um conector para encarar uma direção desejada (maior = melhor):
+        /// alinhamento do eixo com a direção (domina) + axialidade. −∞ se o conector
+        /// aponta para DENTRO do dispositivo. Fonte única usada pela escolha individual
+        /// e pela atribuição global.
+        /// </summary>
+        private static double ScoreConector(Connector c, XYZ desejada, XYZ centro)
+        {
+            var eixo = AxisOut(c); // eixo EXATO apontando para fora
+            var paraFora = c.Origin - centro;
+            if (!paraFora.IsZeroLength() && eixo.DotProduct(paraFora.Normalize()) < -0.3)
+                return double.NegativeInfinity;
+            return eixo.DotProduct(desejada) * 10.0 + Axialidade(eixo) * 1.5;
+        }
+
+        private static List<Connector> ConectoresConduiteLivres(Element e)
+        {
+            var res = new List<Connector>();
+            var man = ConnectorManagerOf(e);
+            if (man == null) return res;
+            foreach (Connector c in man.Connectors)
+                if (!c.IsConnected && c.Domain == Domain.DomainCableTrayConduit)
+                    res.Add(c);
+            return res;
         }
 
         private static XYZ CentroDe(Element e)
@@ -676,13 +1042,20 @@ namespace DmEletrico.Core.Routing
         {
             var manager = conduit.ConnectorManager;
             if (manager == null) return null;
-            Connector? best = null; double bestDist = double.MaxValue;
+            Connector? best = null;
+            double bestDist = double.MaxValue, segDist = double.MaxValue;
             foreach (Connector con in manager.Connectors)
             {
                 var d = con.Origin.DistanceTo(pt);
-                if (d < bestDist) { bestDist = d; best = con; }
+                if (d < bestDist) { segDist = bestDist; bestDist = d; best = con; }
+                else if (d < segDist) segDist = d;
             }
-            return bestDist <= 1e-2 ? best : null;
+            if (bestDist > 1e-2) return null;
+            // Ambíguo: dois conectores praticamente sobre o ponto (conduíte degenerado)
+            // → não arrisca casar com o conector errado (item 5). O Route Fit remove
+            // esses trechos de comprimento ~zero.
+            if (segDist <= 1e-2) return null;
+            return best;
         }
 
         private static XYZ Origem(Element e)
